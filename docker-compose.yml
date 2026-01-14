@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  # Qdrant vector database (OPTIONAL - only needed for traditional pre-built vector store)
+  # With LazyRAG, this is not required!
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: manuals-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    restart: unless-stopped
+    networks:
+      - manuals-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    profiles:
+      - qdrant  # Only start if explicitly requested
+
+  # Main application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: manuals-api
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount data directory for persistence
+      - ./data:/app/data
+      - ./storage:/app/storage
+      - ./logs:/app/logs
+    environment:
+      # OpenAI API Key (required)
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      
+      # LLMLayer API Key (optional, for fast scraping)
+      - LLMLAYER_API_KEY=${LLMLAYER_API_KEY:-}
+      
+      # RAG Configuration (LazyRAG uses OpenAI embeddings, no vector store needed)
+      - RAG_VECTORSTORE_BACKEND=${RAG_VECTORSTORE_BACKEND:-faiss}
+      - RAG_EMBEDDING_MODEL=${RAG_EMBEDDING_MODEL:-text-embedding-3-small}
+      - RAG_LLM_MODEL=${RAG_LLM_MODEL:-gpt-4o-mini}
+      - RAG_CHUNK_SIZE=${RAG_CHUNK_SIZE:-1000}
+      - RAG_CHUNK_OVERLAP=${RAG_CHUNK_OVERLAP:-200}
+      - RAG_TOP_K=${RAG_TOP_K:-5}
+      - RAG_USE_AGENT=${RAG_USE_AGENT:-true}
+      
+      # Qdrant Configuration (if using Qdrant)
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
+      - QDRANT_COLLECTION_NAME=${QDRANT_COLLECTION_NAME:-manuals}
+      
+      # Storage paths
+      - STORAGE_DATA_DIR=/app/data
+      - STORAGE_VECTORSTORE_DIR=/app/storage/vectorstore
+      - STORAGE_METADATA_DB=/app/storage/metadata/manuals.db
+      - STORAGE_SCRAPED_DATA_PATH=/app/data/manuals.jsonl
+      
+      # Scraping configuration
+      - SCRAPING_BASE_URL=${SCRAPING_BASE_URL:-https://manuals.plus}
+      - SCRAPING_MAX_WORKERS=${SCRAPING_MAX_WORKERS:-5}
+      - SCRAPING_TIMEOUT=${SCRAPING_TIMEOUT:-30}
+    # No depends_on needed - LazyRAG doesn't require Qdrant!
+    restart: unless-stopped
+    networks:
+      - manuals-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Nginx reverse proxy (optional, for production)
+  nginx:
+    image: nginx:alpine
+    container_name: manuals-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - manuals-network
+    profiles:
+      - production
+
+networks:
+  manuals-network:
+    driver: bridge
+
+volumes:
+  qdrant_storage:
+    driver: local
+
